@@ -3,6 +3,22 @@
   "description": "Suggests a /clear with a toast when the context fill reaches a set point, then again each step after.",
   "version": "0.1.0",
   "license": "MIT",
+  "author": {
+    "name": "John Crenshaw"
+  },
+  "homepage": "https://github.com/crenshawdev/headroom",
+  "repository": "https://github.com/crenshawdev/headroom.git",
+  "keywords": [
+    "claude-code",
+    "context-window",
+    "context-usage",
+    "context-monitor",
+    "context-management",
+    "clear",
+    "reminder",
+    "notifications",
+    "mod"
+  ],
   "userConfig": {
     "firstPoint": {
       "type": "number",
