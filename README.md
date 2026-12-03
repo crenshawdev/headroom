@@ -29,6 +29,10 @@ Install it from one of the two, not both. Pick a scope when the install asks. He
 
 In the desktop app, click + next to the prompt box, then Plugins, add the marketplace `crenshawdev/foundation`, then add the plugin.
 
+## Usage
+
+There's nothing to run. Once it's installed, Headroom checks the context fill after each turn and shows a toast when it reaches the first reminder point. The points and the toast time are under [Settings](#settings).
+
 ## How the reminders work
 
 - The first toast shows when a reading reaches the first point: "Context is 33% full. Consider /clear to start fresh."
