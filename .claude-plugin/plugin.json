@@ -1,7 +1,7 @@
 {
   "name": "headroom",
   "description": "Suggests a /clear with a toast as the context fills, and can clear for you at the safe points a tool like Cadence marks.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "author": {
     "name": "John Crenshaw"
