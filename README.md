@@ -90,7 +90,7 @@ Change these in `/config`, or run `/headroom` for a panel with all of them and t
 
 ## Development
 
-Headroom is built and tested against Claude Code 2.1.330. The coverage gate needs Node 26.7 or later, and CI runs 26.13.1.
+Headroom is built and tested against Claude Code 2.1.336. The coverage gate needs Node 26.7 or later, and CI runs 26.13.1.
 
 To run it from a clone for one session:
 
