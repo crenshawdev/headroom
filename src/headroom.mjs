@@ -15,8 +15,10 @@ let mode = 'off'
 let clearAt = 20
 let toastMs = 15_000
 let armed
-// when the person last pressed Enter; a prompt typed mid-turn joins that turn, after the safe point
-let typedAt = 0
+// the turn the person last typed over: that prompt joins the running turn and is answered after the safe point
+let typedTurn
+// the latest main-loop turn, so a queued /clear can tell whether anything ran since its safe point
+let lastTurn
 
 // Every toast stays up as long as the reminders do; the 4-second default is gone before you look.
 function toast($, text) {
@@ -68,29 +70,27 @@ async function arm($) {
 }
 
 // The store is one file every session shares, so what this process parks goes under its own key.
-// An env var outlives both a reload and a /clear, and a new process starts without it.
-async function parkKey($) {
-  let token = await $.env.get('HEADROOM_PROCESS')
-  if (!token) {
-    token = Math.random().toString(36).slice(2) + (await $.clock.now()).toString(36)
-    await $.env.set('HEADROOM_PROCESS', token)
-  }
-  return `clear:${token}`
+// session.start mints it: a reload and a /clear keep it, and a claude this one starts mints its own.
+async function mintToken($) {
+  await $.env.set('HEADROOM_PROCESS', Math.random().toString(36).slice(2) + (await $.clock.now()).toString(36))
 }
 
-// A plain object or nothing: a file a person or a script wrote can hold anything. `at` is when it was written.
+async function parkKey($) {
+  if (!(await $.env.get('HEADROOM_PROCESS'))) await mintToken($)
+  return `clear:${await $.env.get('HEADROOM_PROCESS')}`
+}
+
+// A plain object or nothing: a file a person or a script wrote can hold anything.
 async function readClearPoint($, path) {
   if (!(await $.fs.exists(path))) return undefined
-  const { mtimeMs } = await $.fs.stat(path)
   const text = await $.fs.read(path)
   await $.fs.remove(path)
-  let point
   try {
-    point = JSON.parse(text)
+    const point = JSON.parse(text)
+    return point && typeof point === 'object' ? point : {}
   } catch {
-    point = undefined
+    return {}
   }
-  return { ...(point && typeof point === 'object' ? point : {}), at: mtimeMs }
 }
 
 const label = next => `/${next.command}${next.args ? ' ' + next.args : ''}`
@@ -98,28 +98,31 @@ const label = next => `/${next.command}${next.args ? ' ' + next.args : ''}`
 // Checked before anything is cleared, so a toast never promises a step that won't run.
 async function mayRun($, next) {
   const known = (await $.command.list()).find(c => c.name === next.command)
-  // the engine names the plugin when it knows; when it doesn't, the namespace in the name still does
-  const owner = known?.plugin ?? known?.name.split(':')[0]
+  // the engine names the plugin when it knows, maybe with its marketplace; when it doesn't, the namespace does
+  const owner = (known?.plugin ?? known?.name.split(':')[0])?.split('@')[0]
   if (known?.source === 'plugin' && owner === RUNS_FOR) return true
   toast($, `Headroom won't run ${label(next)} for you: only Cadence's commands run after a safe point.`)
   return false
 }
 
-async function atClearPoint($, point) {
-  const parsed = parseNext(point.next)
-  // you wrote after the safe point, and that exchange lives only in this conversation
-  if (typedAt > point.at) {
-    toast($, `You wrote after the safe point, so Headroom didn't clear.${parsed ? ` Next: ${label(parsed)}` : ''}`)
+// `turn` is the safe point's turn; `typed` says the person wrote during it.
+async function atClearPoint($, point, { turn, typed }) {
+  const named = parseNext(point.next)
+  // pause never runs anything, so only continue asks whether the command may run
+  const runnable = mode === 'continue' && named !== undefined && (await mayRun($, named))
+  const { percent } = (await $.session.usage()).context
+  const { clear, run } = decide({ mode, clearAt, percent, hasNext: runnable })
+  if (!clear && !run) return
+  // what you wrote during the step is answered after the safe point, and only this conversation holds it
+  if (typed) {
+    toast($, `You wrote during this step, so Headroom left it to you.${named ? ` Next: ${label(named)}` : ''}`)
     return
   }
-  const next = parsed && (await mayRun($, parsed)) ? parsed : undefined
-  const { percent } = (await $.session.usage()).context
-  const { clear, run } = decide({ mode, clearAt, percent, hasNext: next !== undefined })
 
   if (clear) {
     // what comes after waits in the store for the new session's start, so a reload mid-clear can't drop it
     const key = await parkKey($)
-    await $.store.set(key, { next, run, percent, at: await $.clock.now() })
+    await $.store.set(key, { next: named, run, percent, turn, at: await $.clock.now() })
     try {
       await $.command.run({ command: 'clear' })
     } catch (err) {
@@ -127,7 +130,7 @@ async function atClearPoint($, point) {
       throw err
     }
   } else if (run) {
-    await $.command.run(next)
+    await $.command.run(named)
   }
 }
 
@@ -151,12 +154,6 @@ async function afterClear($) {
   }
 }
 
-// A turn that starts between the safe point and Headroom's queued /clear isn't safe to wipe.
-async function noteTurnStarted($) {
-  const key = await parkKey($)
-  const parked = await $.store.get(key)
-  if (parked && !parked.turnStarted) await $.store.set(key, { ...parked, turnStarted: true })
-}
 
 // What /config shows for each of Headroom's settings, keyed by field.
 async function settings($) {
@@ -224,7 +221,8 @@ export function register(on, options) {
   clearAt = options.clearAt ?? 20
   toastMs = (options.toastSeconds ?? 15) * 1000
   armed = undefined
-  typedAt = 0
+  typedTurn = undefined
+  lastTurn = undefined
 
   on('session.measure', ($, e, next) => {
     const percent = e.context.percent
@@ -245,6 +243,7 @@ export function register(on, options) {
   })
 
   on('session.start', async ($, e, next) => {
+    await mintToken($).catch(() => {})
     await arm($).catch(() => {})
     await $.command.register({ name: PANE, description: 'Headroom settings: reminders and auto-clear' }).catch(() => {})
     return next(e)
@@ -262,14 +261,19 @@ export function register(on, options) {
   // A clear point left from an earlier turn never fires: only this turn's counts.
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
+      // first, before any await: a queued /clear reads it to see that something ran after its safe point
+      lastTurn = e.turnId
       await arm($).catch(() => {})
       if (armed) await removeIfThere($, armed).catch(() => {})
-      await noteTurnStarted($).catch(() => {})
     }
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
+    // read before any await, so a turn starting at idle can't get in between
+    const turn = e.turnId
+    const typed = turn !== undefined && typedTurn === turn
+    if (e.agentId === undefined) lastTurn = turn
     // a reload mid-turn (a setting saved in /headroom) forgets the path; the variable outlives it, so work it out again
     if (!armed && mode !== 'off' && e.agentId === undefined) await arm($).catch(() => {})
     if (armed && e.agentId === undefined) {
@@ -280,15 +284,17 @@ export function register(on, options) {
       } else {
         const point = await readClearPoint($, path).catch(() => undefined)
         // Not awaited: the clear and the next step queue behind this turn.
-        if (point) atClearPoint($, point).catch(err => toast($, `Headroom: ${err?.message ?? err}`))
+        if (point) atClearPoint($, point, { turn, typed }).catch(err => toast($, `Headroom: ${err?.message ?? err}`))
       }
     }
     return next(e)
   })
 
   // Enter on a prompt you typed, mid-turn or not; what the engine slips in for itself (isMeta) isn't you
-  on('prompt.submit', async ($, e, next) => {
-    if (!e.isMeta && !e.command) typedAt = await $.clock.now()
+  on('prompt.submit', ($, e, next) => {
+    // your Enter, at the terminal or from the app, typed over a running turn: no origin means it's yours too
+    const yours = e.origin === undefined || e.origin.kind === 'composer' || e.origin.kind === 'bridge'
+    if (yours && e.turnId !== undefined && !e.command) typedTurn = e.turnId
     return next(e)
     // fails open: a broken check never holds up your prompt
   }).catch(($, e, next) => next(e))
@@ -298,9 +304,10 @@ export function register(on, options) {
     if (e.origin?.kind !== 'plugin' || e.origin.name !== 'headroom') return next(e)
     const key = await parkKey($)
     const parked = await $.store.get(key)
-    if (!parked?.turnStarted) return next(e)
+    if (!parked || parked.turn === lastTurn) return next(e)
     await $.store.delete(key)
-    return { text: 'Headroom skipped its clear: a turn ran after the safe point, so clearing would lose it.' }
+    const named = parked.next && typeof parked.next.command === 'string' ? ` Next: ${label(parked.next)}` : ''
+    return { text: `Headroom skipped its clear: a turn ran after the safe point, so clearing would lose it.${named}` }
     // fails open: a broken check never blocks a clear
   }).catch(($, e, next) => next(e))
 
