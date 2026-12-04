@@ -12,7 +12,13 @@ const RUNNABLE = new Set(['plugin', 'user'])
 let nextPoint
 let mode = 'off'
 let clearAt = 20
+let toastMs = 15_000
 let armed
+
+// Every toast stays up as long as the reminders do; the 4-second default is gone before you look.
+function toast($, text) {
+  $.ui.toast(text, { timeoutMs: toastMs })
+}
 
 // The clear-point file sits beside the transcript, so it's this session's and never the repo's.
 export function clearPointPath(transcriptPath) {
@@ -46,12 +52,27 @@ async function removeIfThere($, path) {
 }
 
 // Points the env var at this session's file, or clears it when auto-clear is off; /clear brings a new session id.
+// Turned off mid-turn, a tool may still have written this session's file, so off sweeps it too.
 async function arm($) {
   const old = armed
-  armed = mode === 'off' ? undefined : clearPointPath((await $.session.info()).transcriptPath)
-  if (old && old !== armed) await removeIfThere($, old).catch(() => {})
+  const mine = clearPointPath((await $.session.info()).transcriptPath)
+  armed = mode === 'off' ? undefined : mine
+  for (const path of new Set([old, mode === 'off' ? mine : undefined])) {
+    if (path && path !== armed) await removeIfThere($, path).catch(() => {})
+  }
   // the name stays a literal: validate reads it off the call
   await $.env.set('HEADROOM_CLEAR_POINT', armed)
+}
+
+// The store is one file every session shares, so what this process parks goes under its own key.
+// An env var outlives both a reload and a /clear, and a new process starts without it.
+async function parkKey($) {
+  let token = await $.env.get('HEADROOM_PROCESS')
+  if (!token) {
+    token = Math.random().toString(36).slice(2) + (await $.clock.now()).toString(36)
+    await $.env.set('HEADROOM_PROCESS', token)
+  }
+  return `clear:${token}`
 }
 
 // A plain object or nothing: a file a person or a script wrote can hold anything.
@@ -67,40 +88,62 @@ async function readClearPoint($, path) {
   }
 }
 
-async function runNext($, next) {
+const label = next => `/${next.command}${next.args ? ' ' + next.args : ''}`
+
+// Checked before anything is cleared, so a toast never promises a step that won't run.
+async function mayRun($, next) {
   const known = (await $.command.list()).find(c => c.name === next.command)
-  if (!known || !RUNNABLE.has(known.source)) {
-    $.ui.toast(`Headroom didn't run /${next.command}: only a plugin's or your own command can follow a clear.`)
-    return
-  }
-  await $.command.run(next)
+  if (known && RUNNABLE.has(known.source)) return true
+  toast($, `Headroom won't run ${label(next)} for you: only a plugin's or your own command can follow a safe point.`)
+  return false
 }
 
 async function atClearPoint($, point) {
-  const next = parseNext(point.next)
+  const parsed = parseNext(point.next)
+  const next = parsed && (await mayRun($, parsed)) ? parsed : undefined
   const { percent } = (await $.session.usage()).context
   const { clear, run } = decide({ mode, clearAt, percent, hasNext: next !== undefined })
-  const label = next ? `/${next.command}${next.args ? ' ' + next.args : ''}` : undefined
 
   if (clear) {
-    // the next step waits in the store for the new session's start, so a reload mid-clear can't drop it
-    if (run) await $.store.set('next', { ...next, at: await $.clock.now() })
-    $.ui.toast(run
-      ? `Context was ${percent}% at a safe point: clearing, then running ${label}.`
-      : `Context was ${percent}% at a safe point: clearing.${label ? ` Next: ${label}` : ''}`)
-    await $.command.run({ command: 'clear' })
+    // what comes after waits in the store for the new session's start, so a reload mid-clear can't drop it
+    const key = await parkKey($)
+    await $.store.set(key, { next, run, percent, at: await $.clock.now() })
+    try {
+      await $.command.run({ command: 'clear' })
+    } catch (err) {
+      await $.store.delete(key).catch(() => {})
+      throw err
+    }
   } else if (run) {
-    await runNext($, next)
+    await $.command.run(next)
   }
 }
 
-// After Headroom's own /clear: run the step it parked, if it's fresh. Anyone else's /clear finds nothing.
+// After Headroom's own /clear in this process: say what happened, and in continue mode run the parked step.
 async function afterClear($) {
-  const parked = await $.store.get('next')
+  const key = await parkKey($)
+  const parked = await $.store.get(key)
   if (!parked) return
-  await $.store.delete('next')
+  await $.store.delete(key)
+  const next = parked.next && typeof parked.next.command === 'string' ? parked.next : undefined
   const fresh = (await $.clock.now()) - (parked.at ?? 0) < PARKED_MS
-  if (fresh && typeof parked.command === 'string') await runNext($, { command: parked.command, args: parked.args ?? '' })
+  if (!fresh) {
+    toast($, `Headroom's clear ran late, so it started nothing.${next ? ` Next: ${label(next)}` : ''}`)
+    return
+  }
+  if (parked.run && next) {
+    toast($, `Cleared at ${parked.percent}%: running ${label(next)}.`)
+    await $.command.run(next)
+  } else {
+    toast($, `Cleared at ${parked.percent}%.${next ? ` Next: ${label(next)}` : ''}`)
+  }
+}
+
+// A turn that starts between the safe point and Headroom's queued /clear isn't safe to wipe.
+async function noteTurnStarted($) {
+  const key = await parkKey($)
+  const parked = await $.store.get(key)
+  if (parked && !parked.turnStarted) await $.store.set(key, { ...parked, turnStarted: true })
 }
 
 // What /config shows for each of Headroom's settings, keyed by field.
@@ -113,11 +156,11 @@ async function settings($) {
 async function setNumber($, field, text, min, max) {
   const n = Number(text)
   if (!Number.isInteger(n) || n < min || n > max) {
-    $.ui.toast(`${field} takes a whole number from ${min} to ${max}.`)
+    toast($, `${field} takes a whole number from ${min} to ${max}.`)
     return
   }
   const { deny } = await $.config.set({ key: `headroom.${field}`, value: n })
-  if (deny) $.ui.toast(`Headroom couldn't save ${field}: ${deny}`)
+  if (deny) toast($, `Headroom couldn't save ${field}: ${deny}`)
 }
 
 async function drawPanel($, e) {
@@ -151,7 +194,7 @@ async function drawPanel($, e) {
         ],
         onSelect: v => {
           $.config.set({ key: 'headroom.autoClear', value: v })
-            .then(({ deny }) => { if (deny) $.ui.toast(`Headroom couldn't save autoClear: ${deny}`) }, () => {})
+            .then(({ deny }) => { if (deny) toast($, `Headroom couldn't save autoClear: ${deny}`) }, () => {})
         },
       }),
       number('clearAt', 'Clear point %', 1, 100),
@@ -167,6 +210,7 @@ export function register(on, options) {
   nextPoint = options.firstPoint
   mode = MODES.includes(options.autoClear) ? options.autoClear : 'off'
   clearAt = options.clearAt ?? 20
+  toastMs = (options.toastSeconds ?? 15) * 1000
   armed = undefined
 
   on('session.measure', ($, e, next) => {
@@ -197,7 +241,7 @@ export function register(on, options) {
   on('classic.SessionStart', async ($, e, next) => {
     await arm($).catch(() => {})
     // not awaited: the session's start would wait on the command it queues
-    if (e.source === 'clear') afterClear($).catch(err => $.ui.toast(`Headroom: ${err?.message ?? err}`))
+    if (e.source === 'clear') afterClear($).catch(err => toast($, `Headroom: ${err?.message ?? err}`))
     return next(e)
   })
 
@@ -207,6 +251,7 @@ export function register(on, options) {
     if (e.agentId === undefined) {
       await arm($).catch(() => {})
       if (armed) await removeIfThere($, armed).catch(() => {})
+      await noteTurnStarted($).catch(() => {})
     }
     return next(e)
   })
@@ -216,17 +261,28 @@ export function register(on, options) {
     if (!armed && mode !== 'off' && e.agentId === undefined) await arm($).catch(() => {})
     if (armed && e.agentId === undefined) {
       const path = armed
-      if (e.isAborted) {
-        // Esc means you're driving; the point goes with the turn.
+      if (e.reason !== 'answer') {
+        // Esc, an error or a refusal: you'll want to see what happened, so the point goes with the turn
         await removeIfThere($, path).catch(() => {})
       } else {
         const point = await readClearPoint($, path).catch(() => undefined)
         // Not awaited: the clear and the next step queue behind this turn.
-        if (point) atClearPoint($, point).catch(err => $.ui.toast(`Headroom: ${err?.message ?? err}`))
+        if (point) atClearPoint($, point).catch(err => toast($, `Headroom: ${err?.message ?? err}`))
       }
     }
     return next(e)
   })
+
+  // Headroom's own queued /clear stands down if a turn ran after the safe point: that turn's work isn't on disk.
+  on('command.run', { command: 'clear' }, async ($, e, next) => {
+    if (e.origin?.kind !== 'plugin' || e.origin.name !== 'headroom') return next(e)
+    const key = await parkKey($)
+    const parked = await $.store.get(key)
+    if (!parked?.turnStarted) return next(e)
+    await $.store.delete(key)
+    return { text: 'Headroom skipped its clear: a turn ran after the safe point, so clearing would lose it.' }
+    // fails open: a broken check never blocks a clear
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: PANE }, async ($) => {
     await $.ui.open({ id: PANE, title: 'Headroom', focus: true, closeOnEscape: true })

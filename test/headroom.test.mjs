@@ -14,11 +14,12 @@ const POINT = '/home/me/.claude/projects/p/abc.clear-point.json'
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(r => setTimeout(r, 0)) }
 
 // A stand-in engine: files, settings rows, commands, and a record of every call that matters.
-function fakeEngine({ percent = 10, commands = [], rows = [], denySet } = {}) {
+function fakeEngine({ percent = 10, commands = [], rows = [], denySet, store: sharedStore, process = 'p1' } = {}) {
   const files = new Map()
+  const envVars = new Map([['HEADROOM_PROCESS', process]])
   const calls = { env: [], run: [], toasts: [], opened: [], sets: [], registered: [] }
   const el = type => props => ({ type, props })
-  const store = new Map()
+  const store = sharedStore ?? new Map()
   const $ = {
     files,
     calls,
@@ -31,7 +32,14 @@ function fakeEngine({ percent = 10, commands = [], rows = [], denySet } = {}) {
       delete: async k => { store.delete(k) },
     },
     clock: { now: async () => $.now },
-    env: { set: async (name, value) => { calls.env.push([name, value]); return {} } },
+    env: {
+      get: async name => envVars.get(name),
+      set: async (name, value) => {
+        if (name !== 'HEADROOM_PROCESS') calls.env.push([name, value])
+        envVars.set(name, value)
+        return {}
+      },
+    },
     session: {
       info: async () => ({ transcriptPath: TRANSCRIPT }),
       usage: async () => ({ context: { window: 200000, percent: $.percent }, rateLimits: [], startedAt: 0 }),
@@ -59,14 +67,22 @@ function fakeEngine({ percent = 10, commands = [], rows = [], denySet } = {}) {
   return $
 }
 
-// Registers the mod and hands back each hook by its event.
+// Registers the mod and hands back each hook by its event, and a command.run hook by its command.
 function load(options = defaults) {
   const hooks = {}
-  register((event, ...rest) => { hooks[event] = rest.at(-1) }, options)
+  const catches = {}
+  register((event, ...rest) => {
+    const key = rest.length > 1 && rest[0].command ? `${event}:${rest[0].command}` : event
+    hooks[key] = rest.at(-1)
+    return { catch: handler => { catches[key] = handler } }
+  }, options)
   const pass = async e => ({ passed: e })
   const fire = (event, $, e = {}) => hooks[event]($, e, pass)
-  return { hooks, fire }
+  return { hooks, catches, fire }
 }
+
+// The key this process parks under: the fake's HEADROOM_PROCESS is p1 unless a test says otherwise.
+const PARKED = 'clear:p1'
 
 // Feeds each reading through session.measure and returns the readings that toasted.
 async function toastedAt(options, readings) {
@@ -89,7 +105,7 @@ async function atPoint(options, point, engine) {
   const $ = fakeEngine(engine)
   await mod.fire('session.start', $)
   if (point !== undefined) $.files.set(POINT, typeof point === 'string' ? point : JSON.stringify(point))
-  await mod.fire('turn.complete', $, { isAborted: false })
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
   await settle()
   return $
 }
@@ -193,12 +209,21 @@ test('a /clear moves the env var to the new session and drops the old file', asy
   assert.equal($.files.has(POINT), false)
 })
 
-test('pause past the clear point clears, names the next step and waits', async () => {
+// What the engine does after Headroom's /clear: a new session starts with source clear.
+async function newSessionAfterClear($, options = { autoClear: 'continue' }) {
+  const mod = load({ ...defaults, ...options })
+  await mod.fire('classic.SessionStart', $, { source: 'clear' })
+  await settle()
+}
+
+test('pause past the clear point clears, then names the next step in the new session and waits', async () => {
   const $ = await atPoint({ autoClear: 'pause' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadence })
   assert.deepEqual($.calls.run, [{ command: 'clear' }])
-  assert.match($.calls.toasts[0].text, /24% .*clearing\. Next: \/cadence:cad-agile/)
-  assert.equal($.store.map.has('next'), false, 'pause parks nothing to run')
   assert.equal($.files.has(POINT), false)
+  await newSessionAfterClear($, { autoClear: 'pause' })
+  assert.deepEqual($.calls.run, [{ command: 'clear' }], 'pause runs nothing after the clear')
+  assert.deepEqual($.calls.toasts.at(-1), { text: 'Cleared at 24%. Next: /cadence:cad-agile', timeoutMs: 15000 })
+  assert.equal($.store.map.has(PARKED), false)
 })
 
 test('pause below the clear point does nothing', async () => {
@@ -210,23 +235,17 @@ test('pause below the clear point does nothing', async () => {
 test('pause with no next step clears with a plain toast', async () => {
   const $ = await atPoint({ autoClear: 'pause' }, {}, { percent: 30 })
   assert.deepEqual($.calls.run, [{ command: 'clear' }])
-  assert.match($.calls.toasts[0].text, /clearing\.$/)
+  await newSessionAfterClear($, { autoClear: 'pause' })
+  assert.equal($.calls.toasts.at(-1).text, 'Cleared at 30%.')
 })
-
-// What the engine does after Headroom's /clear: a new session starts with source clear.
-async function newSessionAfterClear($, options = { autoClear: 'continue' }) {
-  const mod = load({ ...defaults, ...options })
-  await mod.fire('classic.SessionStart', $, { source: 'clear' })
-  await settle()
-}
 
 test('continue past the clear point clears, then the new session runs the next step', async () => {
   const $ = await atPoint({ autoClear: 'continue' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadence })
   assert.deepEqual($.calls.run, [{ command: 'clear' }])
-  assert.match($.calls.toasts[0].text, /clearing, then running \/cadence:cad-agile/)
   await newSessionAfterClear($)
   assert.deepEqual($.calls.run, [{ command: 'clear' }, { command: 'cadence:cad-agile', args: '' }])
-  assert.equal($.store.map.has('next'), false, 'the parked step runs once')
+  assert.equal($.calls.toasts.at(-1).text, 'Cleared at 24%: running /cadence:cad-agile.')
+  assert.equal($.store.map.has(PARKED), false, 'the parked step runs once')
 })
 
 test('a reload between the clear and the new session still runs the next step', async () => {
@@ -241,7 +260,48 @@ test('a parked step older than a minute is dropped, not run', async () => {
   $.now += 61_000
   await newSessionAfterClear($)
   assert.deepEqual($.calls.run, [{ command: 'clear' }])
-  assert.equal($.store.map.has('next'), false)
+  assert.equal($.store.map.has(PARKED), false)
+  assert.match($.calls.toasts.at(-1).text, /ran late, so it started nothing\. Next: \/cadence:cad-agile/)
+})
+
+test('another session\'s /clear never runs this one\'s parked step', async () => {
+  const shared = new Map()
+  const $ = await atPoint({ autoClear: 'continue' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadence, store: shared })
+  const elsewhere = fakeEngine({ commands: cadence, store: shared, process: 'p2' })
+  await newSessionAfterClear(elsewhere)
+  assert.deepEqual(elsewhere.calls.run, [])
+  assert.equal(shared.has(PARKED), true, 'still there for its own session')
+  await newSessionAfterClear($)
+  assert.deepEqual($.calls.run.at(-1), { command: 'cadence:cad-agile', args: '' })
+})
+
+test('a process without a token makes one, once', async () => {
+  const $ = fakeEngine({ process: undefined })
+  $.store.map.set('clear:x', {})
+  await newSessionAfterClear($)
+  assert.deepEqual($.calls.run, [])
+})
+
+test('a turn that runs between the safe point and the clear stops the clear', async () => {
+  const mod = load({ ...defaults, autoClear: 'pause' })
+  const $ = await atPoint({ autoClear: 'pause' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadence })
+  // the person's queued prompt runs before the queued /clear
+  await mod.fire('turn.start', $, { text: 'one more thing', turnId: 't9' })
+  const origin = { kind: 'plugin', name: 'headroom' }
+  const r = await mod.fire('command.run:clear', $, { command: 'clear', args: '', origin })
+  assert.match(r.text, /skipped its clear/)
+  assert.equal($.store.map.has(PARKED), false)
+})
+
+test('Headroom\'s clear goes ahead when nothing ran in between, and anyone else\'s clear always does', async () => {
+  const mod = load({ ...defaults, autoClear: 'pause' })
+  const $ = await atPoint({ autoClear: 'pause' }, {}, { percent: 24 })
+  const mine = await mod.fire('command.run:clear', $, { command: 'clear', args: '', origin: { kind: 'plugin', name: 'headroom' } })
+  assert.equal(mine.passed.command, 'clear')
+  await mod.fire('turn.start', $, { text: 'x', turnId: 't' })
+  const typed = await mod.fire('command.run:clear', $, { command: 'clear', args: '', origin: { kind: 'composer' } })
+  assert.equal(typed.passed.command, 'clear')
+  assert.equal((await mod.catches['command.run:clear']($, {}, async e => ({ passed: e }))).passed !== undefined, true)
 })
 
 test('your own /clear runs nothing', async () => {
@@ -255,14 +315,14 @@ test('your own /clear runs nothing', async () => {
 
 test('a parked step that went bad is not run', async () => {
   const $ = fakeEngine({ commands: cadence })
-  $.store.map.set('next', { at: 1000 })
+  $.store.map.set(PARKED, { run: true, next: { args: '' }, percent: 30, at: 1000 })
   await newSessionAfterClear($)
   assert.deepEqual($.calls.run, [])
 })
 
 test('a failed parked step shows a toast', async () => {
   const $ = fakeEngine({ commands: cadence })
-  $.store.map.set('next', { command: 'cadence:cad-agile', at: 1000 })
+  $.store.map.set(PARKED, { run: true, next: { command: 'cadence:cad-agile', args: '' }, percent: 30, at: 1000 })
   $.command.run = async () => { throw new Error('refused') }
   await newSessionAfterClear($)
   assert.match($.calls.toasts.at(-1).text, /Headroom: refused/)
@@ -278,7 +338,7 @@ test('continue refuses a built-in or unknown next step', async () => {
   const builtin = [{ name: 'logout', description: '', source: 'builtin' }]
   let $ = await atPoint({ autoClear: 'continue' }, { next: '/logout' }, { percent: 5, commands: builtin })
   assert.deepEqual($.calls.run, [])
-  assert.match($.calls.toasts[0].text, /didn't run \/logout/)
+  assert.match($.calls.toasts[0].text, /won't run \/logout for you/)
   $ = await atPoint({ autoClear: 'continue' }, { next: '/nope' }, { percent: 5 })
   assert.deepEqual($.calls.run, [])
 })
@@ -295,15 +355,16 @@ test('a turn with no clear point does nothing', async () => {
   assert.deepEqual($.calls.run, [])
 })
 
-test('a failed command shows a toast', async () => {
+test('a clear that fails shows a toast and parks nothing', async () => {
   const mod = load({ ...defaults, autoClear: 'pause' })
   const $ = fakeEngine({ percent: 50 })
   $.command.run = async () => { throw new Error('refused') }
   await mod.fire('session.start', $)
   $.files.set(POINT, '{}')
-  await mod.fire('turn.complete', $, { isAborted: false })
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
   await settle()
   assert.match($.calls.toasts.at(-1).text, /Headroom: refused/)
+  assert.equal($.store.map.has(PARKED), false)
 })
 
 test('a settings change mid-session arms at the next turn, with no session.start', async () => {
@@ -321,7 +382,7 @@ test('a reload mid-turn still reads that turn\'s point at the end of it', async 
   const $ = fakeEngine({ percent: 50 })
   // no session.start or turn.start since the reload: the module never armed
   $.files.set(POINT, JSON.stringify({ next: '/cadence:cad-agile' }))
-  await mod.fire('turn.complete', $, { isAborted: false })
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
   await settle()
   assert.deepEqual($.calls.run, [{ command: 'clear' }])
 })
@@ -335,15 +396,25 @@ test('a point left from an earlier turn is dropped when the next turn starts', a
   assert.equal($.files.has(POINT), false)
 })
 
-test('an interrupted turn drops its point and does nothing', async () => {
-  const mod = load({ ...defaults, autoClear: 'continue' })
-  const $ = fakeEngine({ percent: 90 })
-  await mod.fire('session.start', $)
+test('an interrupted, failed or refused turn drops its point and does nothing', async () => {
+  for (const reason of ['aborted', 'error', 'refusal']) {
+    const mod = load({ ...defaults, autoClear: 'continue' })
+    const $ = fakeEngine({ percent: 90 })
+    await mod.fire('session.start', $)
+    $.files.set(POINT, '{}')
+    await mod.fire('turn.complete', $, { isAborted: reason === 'aborted', reason })
+    await settle()
+    assert.equal($.files.has(POINT), false, reason)
+    assert.deepEqual($.calls.run, [], reason)
+  }
+})
+
+test('turning auto-clear off sweeps a point already written', async () => {
+  const mod = load()
+  const $ = fakeEngine()
   $.files.set(POINT, '{}')
-  await mod.fire('turn.complete', $, { isAborted: true })
-  await settle()
+  await mod.fire('turn.start', $, { text: 'hi', turnId: 't' })
   assert.equal($.files.has(POINT), false)
-  assert.deepEqual($.calls.run, [])
 })
 
 test('a subagent\'s turn never reads the point', async () => {
@@ -352,7 +423,7 @@ test('a subagent\'s turn never reads the point', async () => {
   await mod.fire('session.start', $)
   $.files.set(POINT, '{}')
   await mod.fire('turn.start', $, { agentId: 'a1' })
-  await mod.fire('turn.complete', $, { isAborted: false, agentId: 'a1' })
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer', agentId: 'a1' })
   await settle()
   assert.equal($.files.has(POINT), true)
   assert.deepEqual($.calls.run, [])
@@ -363,7 +434,7 @@ test('off ignores a point on disk', async () => {
   const $ = fakeEngine({ percent: 90 })
   await mod.fire('session.start', $)
   $.files.set(POINT, '{}')
-  await mod.fire('turn.complete', $, { isAborted: false })
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
   await settle()
   assert.deepEqual($.calls.run, [])
 })
@@ -371,7 +442,7 @@ test('off ignores a point on disk', async () => {
 test('/headroom opens the settings panel and prints nothing', async () => {
   const mod = load()
   const $ = fakeEngine()
-  assert.deepEqual(await mod.fire('command.run', $, { command: 'headroom' }), {})
+  assert.deepEqual(await mod.fire('command.run:headroom', $, { command: 'headroom' }), {})
   assert.deepEqual($.calls.opened, ['headroom'])
 })
 
