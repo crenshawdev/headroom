@@ -111,6 +111,7 @@ async function atPoint(options, point, engine) {
 }
 
 const cadence = [{ name: 'cadence:cad-agile', description: '', source: 'plugin', plugin: 'cadence' }]
+const cadenceUnnamed = [{ name: 'cadence:cad-agile', description: '', source: 'plugin' }]
 
 test('passes each measure event on untouched', async () => {
   const mod = load()
@@ -249,7 +250,8 @@ test('continue past the clear point clears, then the new session runs the next s
 })
 
 test('a reload between the clear and the new session still runs the next step', async () => {
-  const $ = await atPoint({ autoClear: 'continue' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadence })
+  // and a Cadence command the engine can't name a plugin for still counts by its namespace
+  const $ = await atPoint({ autoClear: 'continue' }, { next: '/cadence:cad-agile' }, { percent: 24, commands: cadenceUnnamed })
   // newSessionAfterClear loads a fresh module, as a reload would
   await newSessionAfterClear($)
   assert.deepEqual($.calls.run.at(-1), { command: 'cadence:cad-agile', args: '' })
@@ -329,9 +331,23 @@ test('a failed parked step shows a toast', async () => {
 })
 
 test('continue below the clear point runs the next step without a clear', async () => {
-  const cmds = [{ name: 'cad-execute', description: '', source: 'user' }]
-  const $ = await atPoint({ autoClear: 'continue' }, { next: '/cad-execute 3' }, { percent: 5, commands: cmds })
-  assert.deepEqual($.calls.run, [{ command: 'cad-execute', args: '3' }])
+  const cmds = [{ name: 'cadence:cad-execute', description: '', source: 'plugin' }]
+  const $ = await atPoint({ autoClear: 'continue' }, { next: '/cadence:cad-execute 3' }, { percent: 5, commands: cmds })
+  assert.deepEqual($.calls.run, [{ command: 'cadence:cad-execute', args: '3' }])
+})
+
+test('only Cadence\'s commands run: not your own, not another plugin\'s, not one posing as Cadence', async () => {
+  const cmds = [
+    { name: 'deploy', description: '', source: 'user' },
+    { name: 'other:go', description: '', source: 'plugin', plugin: 'other' },
+    { name: 'cadence:fake', description: '', source: 'plugin', plugin: 'other' },
+    { name: 'cadence:cad-agile', description: '', source: 'user' },
+  ]
+  for (const next of ['/deploy prod', '/other:go', '/cadence:fake', '/cadence:cad-agile']) {
+    const $ = await atPoint({ autoClear: 'continue' }, { next }, { percent: 5, commands: cmds })
+    assert.deepEqual($.calls.run, [], next)
+    assert.match($.calls.toasts[0].text, /only Cadence's commands run/, next)
+  }
 })
 
 test('continue refuses a built-in or unknown next step', async () => {

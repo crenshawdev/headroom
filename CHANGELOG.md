@@ -7,7 +7,7 @@ All notable changes to Headroom are recorded here. The format follows
 
 ### Added
 
-- Auto-clear, off by default. At a safe point a tool marks, `pause` clears once the fill reaches `clearAt` and waits for you, and `continue` clears at that point and runs the next command either way. Cadence marks a safe point at the end of each command.
+- Auto-clear, off by default. At a safe point a tool marks, `pause` clears once the fill reaches `clearAt` and waits for you, and `continue` clears at that point and runs the next command either way. Cadence marks a safe point at the end of each command, and only Cadence's commands run unattended.
 - `clearAt`, the fill at which auto-clear clears, 20% by default and separate from the reminder points.
 - `HEADROOM_CLEAR_POINT`, the file a tool writes a safe point to while auto-clear is on.
 - `/headroom`, a panel with every setting and the current fill.

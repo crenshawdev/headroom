@@ -5,8 +5,9 @@ const PANE = 'headroom'
 // how long a step parked for after a clear stays good: the clear lands in well under a second
 const PARKED_MS = 60_000
 
-// Only a plugin's or the person's own commands may follow a clear; never a built-in or an MCP prompt.
-const RUNNABLE = new Set(['plugin', 'user'])
+// Only Cadence's commands run unattended. Anything can mark a safe point and get the clear, but a point a
+// prompt-injected write planted could otherwise name any command, with whatever tools it pre-approves.
+const RUNS_FOR = 'cadence'
 
 // Module state: a reload or a settings change starts it over.
 let nextPoint
@@ -93,8 +94,10 @@ const label = next => `/${next.command}${next.args ? ' ' + next.args : ''}`
 // Checked before anything is cleared, so a toast never promises a step that won't run.
 async function mayRun($, next) {
   const known = (await $.command.list()).find(c => c.name === next.command)
-  if (known && RUNNABLE.has(known.source)) return true
-  toast($, `Headroom won't run ${label(next)} for you: only a plugin's or your own command can follow a safe point.`)
+  // the engine names the plugin when it knows; when it doesn't, the namespace in the name still does
+  const owner = known?.plugin ?? known?.name.split(':')[0]
+  if (known?.source === 'plugin' && owner === RUNS_FOR) return true
+  toast($, `Headroom won't run ${label(next)} for you: only Cadence's commands run after a safe point.`)
   return false
 }
 

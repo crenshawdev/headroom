@@ -54,7 +54,7 @@ The clear point is `clearAt`, 20% unless you set another. It's separate from the
 
 With `continue`, a run goes from step to step on its own until a step asks you something. Press Esc to stop it: after an interrupt, Headroom drops that turn's safe point and Claude Code holds back every mod's calls until you type again.
 
-Headroom runs only a plugin's command or one of your own after a clear, never a built-in or an MCP prompt.
+After a safe point Headroom runs only Cadence's commands, never your own, another plugin's, a built-in or an MCP prompt. A safe point can be planted by anything that can write a file in your session, a prompt-injected instruction included, so the command it names is held to the one tool Headroom was built with.
 
 ### Marking a safe point from your own tool
 
@@ -64,7 +64,7 @@ While auto-clear is on, Headroom sets `HEADROOM_CLEAR_POINT` in the session's en
 { "next": "/cadence:cad-agile" }
 ```
 
-`next` is optional. Headroom reads the file once the turn ends and deletes it, and it ignores a file left from an earlier turn. With auto-clear off the variable is unset, so a tool that checks it first writes nothing.
+`next` is optional. Headroom reads the file once the turn ends and deletes it, and it ignores a file left from an earlier turn. Any tool's safe point gets the clear, but `continue` runs `next` only when it's one of Cadence's commands; for anything else Headroom names it in a toast and waits. With auto-clear off the variable is unset, so a tool that checks it first writes nothing.
 
 ## Settings
 
