@@ -307,7 +307,8 @@ export function register(on, options) {
     if (!parked || parked.turn === lastTurn) return next(e)
     await $.store.delete(key)
     const named = parked.next && typeof parked.next.command === 'string' ? ` Next: ${label(parked.next)}` : ''
-    return { text: `Headroom skipped its clear: a turn ran after the safe point, so clearing would lose it.${named}` }
+    // shown with the plugin's name in front, and kept from the model: it's for you
+    return { text: `left the clear out: a turn ran after the safe point, and clearing would lose it.${named}`, isTextDisplayOnly: true }
     // fails open: a broken check never blocks a clear
   }).catch(($, e, next) => next(e))
 

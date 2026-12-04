@@ -362,7 +362,7 @@ test('a turn that runs between the safe point and the clear stops the clear, and
   await settle()
   const origin = { kind: 'plugin', name: 'headroom' }
   const r = await mod.fire('command.run:clear', $, { command: 'clear', args: '', origin })
-  assert.equal(r.text, 'Headroom skipped its clear: a turn ran after the safe point, so clearing would lose it. Next: /cadence:cad-agile')
+  assert.deepEqual(r, { text: 'left the clear out: a turn ran after the safe point, and clearing would lose it. Next: /cadence:cad-agile', isTextDisplayOnly: true })
   assert.equal($.store.map.has(parkedKey($)), false)
 })
 
