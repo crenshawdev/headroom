@@ -45,6 +45,7 @@ function fakeEngine({ percent = 10, commands = [], rows = [], denySet, store: sh
       usage: async () => ({ context: { window: 200000, percent: $.percent }, rateLimits: [], startedAt: 0 }),
     },
     fs: {
+      stat: async () => ({ kind: 'file', size: 1, mtimeMs: $.now, isLink: false }),
       exists: async p => files.has(p),
       read: async p => files.get(p),
       remove: async p => { files.delete(p) },
@@ -282,6 +283,38 @@ test('a process without a token makes one, once', async () => {
   $.store.map.set('clear:x', {})
   await newSessionAfterClear($)
   assert.deepEqual($.calls.run, [])
+})
+
+test('a prompt you type after the safe point stops the clear, and one typed before it doesn\'t', async () => {
+  for (const [typed, clears] of [[1500, false], [500, true]]) {
+    const mod = load({ ...defaults, autoClear: 'continue' })
+    const $ = fakeEngine({ percent: 50, commands: cadence })
+    await mod.fire('session.start', $)
+    $.now = typed
+    await mod.fire('prompt.submit', $, { text: 'one more thing' })
+    // the point was written at 1000
+    $.now = 1000
+    $.files.set(POINT, JSON.stringify({ next: '/cadence:cad-agile' }))
+    await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
+    await settle()
+    assert.deepEqual($.calls.run.length > 0, clears, `typed at ${typed}`)
+    if (!clears) assert.equal($.calls.toasts.at(-1).text, "You wrote after the safe point, so Headroom didn't clear. Next: /cadence:cad-agile")
+  }
+})
+
+test('a slash command or the engine\'s own prompt is not you typing', async () => {
+  const mod = load({ ...defaults, autoClear: 'pause' })
+  const $ = fakeEngine({ percent: 50 })
+  await mod.fire('session.start', $)
+  $.now = 2000
+  await mod.fire('prompt.submit', $, { text: '/cadence:cad-agile', command: { name: 'cadence:cad-agile' } })
+  await mod.fire('prompt.submit', $, { text: 'agent report', isMeta: true })
+  $.now = 1000
+  $.files.set(POINT, '{}')
+  await mod.fire('turn.complete', $, { isAborted: false, reason: 'answer' })
+  await settle()
+  assert.deepEqual($.calls.run, [{ command: 'clear' }])
+  assert.equal((await mod.catches['prompt.submit']($, { text: 'x' }, async e => ({ passed: e }))).passed.text, 'x')
 })
 
 test('a turn that runs between the safe point and the clear stops the clear', async () => {

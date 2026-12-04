@@ -15,6 +15,8 @@ let mode = 'off'
 let clearAt = 20
 let toastMs = 15_000
 let armed
+// when the person last pressed Enter; a prompt typed mid-turn joins that turn, after the safe point
+let typedAt = 0
 
 // Every toast stays up as long as the reminders do; the 4-second default is gone before you look.
 function toast($, text) {
@@ -76,17 +78,19 @@ async function parkKey($) {
   return `clear:${token}`
 }
 
-// A plain object or nothing: a file a person or a script wrote can hold anything.
+// A plain object or nothing: a file a person or a script wrote can hold anything. `at` is when it was written.
 async function readClearPoint($, path) {
   if (!(await $.fs.exists(path))) return undefined
+  const { mtimeMs } = await $.fs.stat(path)
   const text = await $.fs.read(path)
   await $.fs.remove(path)
+  let point
   try {
-    const point = JSON.parse(text)
-    return point && typeof point === 'object' ? point : {}
+    point = JSON.parse(text)
   } catch {
-    return {}
+    point = undefined
   }
+  return { ...(point && typeof point === 'object' ? point : {}), at: mtimeMs }
 }
 
 const label = next => `/${next.command}${next.args ? ' ' + next.args : ''}`
@@ -103,6 +107,11 @@ async function mayRun($, next) {
 
 async function atClearPoint($, point) {
   const parsed = parseNext(point.next)
+  // you wrote after the safe point, and that exchange lives only in this conversation
+  if (typedAt > point.at) {
+    toast($, `You wrote after the safe point, so Headroom didn't clear.${parsed ? ` Next: ${label(parsed)}` : ''}`)
+    return
+  }
   const next = parsed && (await mayRun($, parsed)) ? parsed : undefined
   const { percent } = (await $.session.usage()).context
   const { clear, run } = decide({ mode, clearAt, percent, hasNext: next !== undefined })
@@ -215,6 +224,7 @@ export function register(on, options) {
   clearAt = options.clearAt ?? 20
   toastMs = (options.toastSeconds ?? 15) * 1000
   armed = undefined
+  typedAt = 0
 
   on('session.measure', ($, e, next) => {
     const percent = e.context.percent
@@ -275,6 +285,13 @@ export function register(on, options) {
     }
     return next(e)
   })
+
+  // Enter on a prompt you typed, mid-turn or not; what the engine slips in for itself (isMeta) isn't you
+  on('prompt.submit', async ($, e, next) => {
+    if (!e.isMeta && !e.command) typedAt = await $.clock.now()
+    return next(e)
+    // fails open: a broken check never holds up your prompt
+  }).catch(($, e, next) => next(e))
 
   // Headroom's own queued /clear stands down if a turn ran after the safe point: that turn's work isn't on disk.
   on('command.run', { command: 'clear' }, async ($, e, next) => {

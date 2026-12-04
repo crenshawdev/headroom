@@ -52,7 +52,7 @@ A `/clear` is only safe when nothing the session still needs lives in the conver
 
 The clear point is `clearAt`, 20% unless you set another. It's separate from the reminder points, so you can have reminders at 33% and clears at 20%, or the other way round.
 
-With `continue`, a run goes from step to step on its own until a step asks you something. Press Esc to stop it: after an interrupt, Headroom drops that turn's safe point and Claude Code holds back every mod's calls until you type again.
+If you type something while a step is finishing, Headroom leaves the clear for you, since that exchange isn't on disk. With `continue`, a run goes from step to step on its own until a step asks you something. Press Esc to stop it: after an interrupt, Headroom drops that turn's safe point and Claude Code holds back every mod's calls until you type again.
 
 After a safe point Headroom runs only Cadence's commands, never your own, another plugin's, a built-in or an MCP prompt. A safe point can be planted by anything that can write a file in your session, a prompt-injected instruction included, so the command it names is held to the one tool Headroom was built with.
 
