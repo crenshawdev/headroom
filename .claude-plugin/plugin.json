@@ -1,6 +1,6 @@
 {
   "name": "headroom",
-  "description": "Suggests a /clear with a toast when the context fill reaches a set point, then again each step after.",
+  "description": "Suggests a /clear with a toast as the context fills, and can clear for you at the safe points a tool like Cadence marks.",
   "version": "0.1.0",
   "license": "MIT",
   "author": {
@@ -43,6 +43,25 @@
       "default": 15,
       "min": 1,
       "max": 300
+    },
+    "autoClear": {
+      "type": "string",
+      "title": "Auto-clear",
+      "description": "At a safe point a tool marks: off (reminders only), pause (clear past the clear point, then wait) or continue (clear past the clear point, then run the next step).",
+      "default": "off",
+      "options": [
+        "off",
+        "pause",
+        "continue"
+      ]
+    },
+    "clearAt": {
+      "type": "number",
+      "title": "Clear point",
+      "description": "Context fill, in percent, at or above which auto-clear clears at a safe point.",
+      "default": 20,
+      "min": 1,
+      "max": 100
     }
   }
 }
