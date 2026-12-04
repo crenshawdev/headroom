@@ -5,6 +5,13 @@ All notable changes to Headroom are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Auto-clear, off by default. At a safe point a tool marks, `pause` clears once the fill reaches `clearAt` and waits for you, and `continue` clears at that point and runs the next command either way. Cadence marks a safe point at the end of each command.
+- `clearAt`, the fill at which auto-clear clears, 20% by default and separate from the reminder points.
+- `HEADROOM_CLEAR_POINT`, the file a tool writes a safe point to while auto-clear is on.
+- `/headroom`, a panel with every setting and the current fill.
+
 ## [0.1.0] - 2026-11-22
 
 The first version. Headroom is a Claude Code mod that shows a toast suggesting
